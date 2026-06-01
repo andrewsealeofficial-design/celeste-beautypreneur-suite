@@ -3,23 +3,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/auth';
 import { useRouter } from 'expo-router';
+import { useCourses, useCourseProgress } from '../../hooks/useCourses';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
-
-const BADGES = [
-  { id: '1', title: 'First Lesson', icon: 'star-outline' as IconName, earned: true },
-  { id: '2', title: 'Quiz Ace', icon: 'ribbon-outline' as IconName, earned: true },
-  { id: '3', title: '7-Day Streak', icon: 'flame-outline' as IconName, earned: true },
-  { id: '4', title: 'Community Member', icon: 'people-outline' as IconName, earned: true },
-  { id: '5', title: 'State Board Ready', icon: 'school-outline' as IconName, earned: false },
-  { id: '6', title: 'Business Builder', icon: 'briefcase-outline' as IconName, earned: false },
-];
-
-const CERT_PATHS = [
-  { name: 'State Board Prep', pct: 65, total: 24, done: 16 },
-  { name: 'Entrepreneurship', pct: 30, total: 16, done: 5 },
-  { name: 'Business Branding', pct: 10, total: 12, done: 1 },
-];
 
 const SETTINGS_ITEMS: { icon: IconName; label: string }[] = [
   { icon: 'notifications-outline', label: 'Notifications' },
@@ -31,10 +17,36 @@ const SETTINGS_ITEMS: { icon: IconName; label: string }[] = [
 export default function ProfileScreen() {
   const { user, logout } = useAuth();
   const router = useRouter();
+  const { data: courses } = useCourses();
+  const { data: progress } = useCourseProgress();
 
   if (!user) return null;
 
-  const initials = user.name.split(' ').map(n => n[0]).join('').toUpperCase();
+  const initials = (user.full_name || user.email || '?')
+    .split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
+
+  // Real certification paths computed from courses + completed lessons
+  const completedLessonIds = new Set((progress ?? []).map(p => p.lesson_id));
+  const certPaths = (courses ?? []).map(c => {
+    const done = (c.lessons ?? []).filter((l: any) => completedLessonIds.has(l.id)).length;
+    const total = c.total_lessons || 0;
+    return { name: c.title, total, done, pct: total > 0 ? Math.round((done / total) * 100) : 0 };
+  });
+
+  const totalLessons = certPaths.reduce((a, p) => a + p.total, 0);
+  const totalDone = certPaths.reduce((a, p) => a + p.done, 0);
+  const overallPct = totalLessons > 0 ? Math.round((totalDone / totalLessons) * 100) : 0;
+
+  // Real badges derived from actual progress
+  const streak = user.streak_count ?? 0;
+  const BADGES = [
+    { id: '1', title: 'First Lesson', icon: 'star-outline' as IconName, earned: totalDone >= 1 },
+    { id: '2', title: 'Fast Start', icon: 'rocket-outline' as IconName, earned: totalDone >= 5 },
+    { id: '3', title: '7-Day Streak', icon: 'flame-outline' as IconName, earned: streak >= 7 },
+    { id: '4', title: 'Halfway There', icon: 'trending-up-outline' as IconName, earned: overallPct >= 50 },
+    { id: '5', title: 'State Board Ready', icon: 'school-outline' as IconName, earned: overallPct >= 90 },
+    { id: '6', title: 'Business Builder', icon: 'briefcase-outline' as IconName, earned: (user.beautypreneur_score ?? 0) >= 50 },
+  ];
   const earnedBadges = BADGES.filter(b => b.earned).length;
 
   const handleLogout = () => {
@@ -55,7 +67,7 @@ export default function ProfileScreen() {
           <View style={s.avatar}>
             <Text style={s.avatarText}>{initials}</Text>
           </View>
-          <Text style={s.userName}>{user.name}</Text>
+          <Text style={s.userName}>{user.full_name || 'Your Name'}</Text>
           <Text style={s.userEmail}>{user.email}</Text>
           <View style={s.rolePill}>
             <Text style={s.rolePillText}>
@@ -64,12 +76,12 @@ export default function ProfileScreen() {
           </View>
           <View style={s.statsRow}>
             <View style={s.statBox}>
-              <Text style={s.statValue}>65%</Text>
+              <Text style={s.statValue}>{overallPct}%</Text>
               <Text style={s.statLabel}>Cert Progress</Text>
             </View>
             <View style={s.statDivider} />
             <View style={s.statBox}>
-              <Text style={s.statValue}>7</Text>
+              <Text style={s.statValue}>{streak}</Text>
               <Text style={s.statLabel}>Day Streak</Text>
             </View>
             <View style={s.statDivider} />
@@ -85,20 +97,24 @@ export default function ProfileScreen() {
 
         {/* Certification Paths */}
         <Text style={s.sectionLabel}>Certification Paths</Text>
-        {CERT_PATHS.map(path => (
-          <TouchableOpacity key={path.name} style={s.certRow} activeOpacity={0.8}>
-            <View style={s.certBody}>
-              <View style={s.certTop}>
-                <Text style={s.certName}>{path.name}</Text>
-                <Text style={s.certCount}>{path.done}/{path.total} lessons</Text>
+        {certPaths.length === 0 ? (
+          <Text style={s.emptyText}>Your courses will appear here once they load.</Text>
+        ) : (
+          certPaths.map(path => (
+            <TouchableOpacity key={path.name} style={s.certRow} activeOpacity={0.8} onPress={() => router.push('/(tabs)/learn')}>
+              <View style={s.certBody}>
+                <View style={s.certTop}>
+                  <Text style={s.certName}>{path.name}</Text>
+                  <Text style={s.certCount}>{path.done}/{path.total} lessons</Text>
+                </View>
+                <View style={s.certTrack}>
+                  <View style={[s.certFill, { width: `${path.pct}%` as any }]} />
+                </View>
               </View>
-              <View style={s.certTrack}>
-                <View style={[s.certFill, { width: `${path.pct}%` as any }]} />
-              </View>
-            </View>
-            <Text style={s.certPct}>{path.pct}%</Text>
-          </TouchableOpacity>
-        ))}
+              <Text style={s.certPct}>{path.pct}%</Text>
+            </TouchableOpacity>
+          ))
+        )}
 
         {/* Badges */}
         <Text style={s.sectionLabel}>Badges</Text>
@@ -180,6 +196,7 @@ const s = StyleSheet.create({
     textTransform: 'uppercase', letterSpacing: 1,
     marginTop: 24, marginBottom: 12,
   },
+  emptyText: { fontSize: 14, color: '#999', lineHeight: 20, paddingVertical: 8 },
 
   certRow: {
     flexDirection: 'row', alignItems: 'center',

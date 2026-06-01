@@ -3,8 +3,30 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../../context/auth';
+import { useCourses, useCourseProgress, useLessonOfDay } from '../../hooks/useCourses';
+import { useEvents } from '../../hooks/useEvents';
+import { useRevenue } from '../../hooks/useRevenue';
+import { useBusinessPlan } from '../../hooks/useBusinessPlan';
+import { useMessages } from '../../hooks/useMessages';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function daysUntil(dateStr: string | null): number | null {
+  if (!dateStr) return null;
+  const exam = new Date(dateStr).getTime();
+  const now = Date.now();
+  const diff = Math.ceil((exam - now) / (1000 * 60 * 60 * 24));
+  return diff > 0 ? diff : 0;
+}
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning,';
+  if (h < 18) return 'Good afternoon,';
+  return 'Good evening,';
+}
 
 // ─── Shared components ────────────────────────────────────────────────────────
 
@@ -17,184 +39,226 @@ function SectionHeader({ title, action, onAction }: { title: string; action?: st
   );
 }
 
-function CertCard({ progress, daysLeft }: { progress: number; daysLeft: number }) {
-  return (
-    <View style={s.certCard}>
-      <View style={s.certCircle}>
-        <Text style={s.certPct}>{progress}%</Text>
-        <Text style={s.certCircleLabel}>Ready</Text>
-      </View>
-      <View style={s.certInfo}>
-        <Text style={s.certTitle}>State Board{'\n'}Certification</Text>
-        <View style={s.certTrack}>
-          <View style={[s.certFill, { width: `${progress}%` as any }]} />
-        </View>
-        <View style={s.certCountdown}>
-          <Ionicons name="time-outline" size={13} color="#888" />
-          <Text style={s.certCountdownText}>{daysLeft} days to exam</Text>
-        </View>
-      </View>
-    </View>
-  );
-}
-
 function StreakBadge({ streak }: { streak: number }) {
   return (
     <View style={s.streakBadge}>
-      <Ionicons name="flame" size={16} color="#000" />
-      <Text style={s.streakCount}>{streak}</Text>
+      <Ionicons name="flame" size={16} color={streak > 0 ? '#000' : '#bbb'} />
+      <Text style={[s.streakCount, streak === 0 && { color: '#bbb' }]}>{streak}</Text>
       <Text style={s.streakLabel}>Day Streak</Text>
     </View>
   );
 }
 
-function DailyLessonCard({ title, duration, category, onPress }: {
-  title: string; duration: string; category: string; onPress: () => void;
+function EmptyCard({ icon, title, body, cta, onPress }: {
+  icon: IconName; title: string; body: string; cta: string; onPress: () => void;
 }) {
   return (
-    <TouchableOpacity style={s.dailyCard} onPress={onPress} activeOpacity={0.85}>
-      <View style={s.dailyBadge}>
-        <Text style={s.dailyBadgeText}>LESSON OF THE DAY</Text>
-      </View>
-      <Text style={s.dailyTitle}>{title}</Text>
-      <Text style={s.dailyMeta}>{duration} · {category}</Text>
-      <View style={s.dailyFooter}>
-        <View style={s.startBtn}>
-          <Text style={s.startBtnText}>Start Now</Text>
-          <Ionicons name="arrow-forward" size={14} color="#000" />
-        </View>
-      </View>
-    </TouchableOpacity>
-  );
-}
-
-function ListItem({ icon, title, sub }: { icon: IconName; title: string; sub: string }) {
-  return (
-    <View style={s.listItem}>
-      <View style={s.listIcon}><Ionicons name={icon} size={18} color="#000" /></View>
-      <View style={s.listBody}>
-        <Text style={s.listTitle}>{title}</Text>
-        <Text style={s.listSub}>{sub}</Text>
-      </View>
-      <Ionicons name="chevron-forward" size={16} color="#ccc" />
+    <View style={s.emptyCard}>
+      <View style={s.emptyIcon}><Ionicons name={icon} size={24} color="#000" /></View>
+      <Text style={s.emptyTitle}>{title}</Text>
+      <Text style={s.emptyBody}>{body}</Text>
+      <TouchableOpacity style={s.emptyBtn} onPress={onPress} activeOpacity={0.85}>
+        <Text style={s.emptyBtnText}>{cta}</Text>
+        <Ionicons name="arrow-forward" size={14} color="#fff" />
+      </TouchableOpacity>
     </View>
   );
 }
 
 // ─── Student dashboard ────────────────────────────────────────────────────────
 
-function StudentHome({ name }: { name: string }) {
+function StudentHome() {
   const router = useRouter();
+  const { user } = useAuth();
+  const { data: courses } = useCourses();
+  const { data: progress } = useCourseProgress();
+  const { data: lessonOfDay } = useLessonOfDay();
+
+  const completedLessonIds = new Set((progress ?? []).map(p => p.lesson_id));
+  const totalLessons = (courses ?? []).reduce((a, c) => a + (c.total_lessons || 0), 0);
+  const completedCount = completedLessonIds.size;
+  const readiness = totalLessons > 0 ? Math.round((completedCount / totalLessons) * 100) : 0;
+  const daysLeft = daysUntil(user?.exam_date ?? null);
+
+  // First course with incomplete lessons, for "Continue Learning"
+  const inProgressCourse = (courses ?? []).find(c => {
+    const done = (c.lessons ?? []).filter((l: any) => completedLessonIds.has(l.id)).length;
+    return done > 0 && done < (c.total_lessons || 0);
+  });
+  const continueDone = inProgressCourse
+    ? (inProgressCourse.lessons ?? []).filter((l: any) => completedLessonIds.has(l.id)).length
+    : 0;
+
   return (
     <>
       <View style={s.greetRow}>
         <View>
-          <Text style={s.greetSmall}>Good morning,</Text>
-          <Text style={s.greetName}>{name.split(' ')[0]}</Text>
+          <Text style={s.greetSmall}>{greeting()}</Text>
+          <Text style={s.greetName}>{user?.full_name?.split(' ')[0] || 'there'}</Text>
         </View>
-        <StreakBadge streak={7} />
+        <StreakBadge streak={user?.streak_count ?? 0} />
       </View>
 
-      <CertCard progress={65} daysLeft={87} />
-
-      <DailyLessonCard
-        title="Hair Porosity & Chemical Processing"
-        duration="4 min"
-        category="State Board Prep"
-        onPress={() => router.push('/(tabs)/learn')}
-      />
-
-      <SectionHeader title="Continue Learning" action="See all" onAction={() => router.push('/(tabs)/learn')} />
-      <TouchableOpacity style={s.continueCard} activeOpacity={0.8}>
-        <View style={s.continueInfo}>
-          <Text style={s.continueName}>State Board Cosmetology Prep</Text>
-          <View style={s.continueTrack}>
-            <View style={[s.continueFill, { width: '65%' }]} />
+      {/* Certification card — shows exam countdown or prompt to set one */}
+      {user?.exam_date ? (
+        <View style={s.certCard}>
+          <View style={s.certCircle}>
+            <Text style={s.certPct}>{readiness}%</Text>
+            <Text style={s.certCircleLabel}>Ready</Text>
           </View>
-          <Text style={s.continueMeta}>Lesson 16 of 24 · 65% complete</Text>
+          <View style={s.certInfo}>
+            <Text style={s.certTitle}>State Board{'\n'}Certification</Text>
+            <View style={s.certTrack}>
+              <View style={[s.certFill, { width: `${readiness}%` as any }]} />
+            </View>
+            <View style={s.certCountdown}>
+              <Ionicons name="time-outline" size={13} color="#888" />
+              <Text style={s.certCountdownText}>{daysLeft} days to exam</Text>
+            </View>
+          </View>
         </View>
-        <Ionicons name="chevron-forward" size={16} color="#ccc" />
-      </TouchableOpacity>
-
-      <SectionHeader title="Upcoming" />
-      <ListItem icon="create-outline" title="State Board Quiz" sub="Tomorrow, 10:00 AM" />
-      <ListItem icon="people-outline" title="Mentorship Session" sub="Friday, 3:00 PM" />
-      <ListItem icon="storefront-outline" title="Pop-Up Boutique" sub="June 8, 11:00 AM" />
-
-      <SectionHeader title="Cohort Activity" />
-      <View style={s.leaderRow}>
-        {[
-          { name: 'Tanisha R.', streak: 14, pct: 82 },
-          { name: 'Maya J.', streak: 7, pct: 65 },
-          { name: 'Jordan M.', streak: 5, pct: 58 },
-        ].map((p, i) => (
-          <View key={p.name} style={[s.leaderCard, i === 1 && s.leaderCardYou]}>
-            <Text style={[s.leaderRank, i === 1 && s.leaderRankYou]}>#{i + 1}</Text>
-            <Text style={[s.leaderName, i === 1 && s.leaderNameYou]}>{p.name}</Text>
-            <Text style={[s.leaderStat, i === 1 && s.leaderStatYou]}>{p.streak}d · {p.pct}%</Text>
+      ) : (
+        <TouchableOpacity style={s.setExamCard} onPress={() => router.push('/(tabs)/profile')} activeOpacity={0.85}>
+          <View style={s.setExamIcon}><Ionicons name="calendar-outline" size={22} color="#fff" /></View>
+          <View style={{ flex: 1 }}>
+            <Text style={s.setExamTitle}>Set your exam date</Text>
+            <Text style={s.setExamSub}>Start your state board countdown & readiness tracker</Text>
           </View>
-        ))}
-      </View>
+          <Ionicons name="chevron-forward" size={18} color="#888" />
+        </TouchableOpacity>
+      )}
+
+      {/* Lesson of the Day — real seeded content */}
+      {lessonOfDay && (
+        <TouchableOpacity style={s.dailyCard} onPress={() => router.push('/(tabs)/learn')} activeOpacity={0.85}>
+          <View style={s.dailyBadge}><Text style={s.dailyBadgeText}>LESSON OF THE DAY</Text></View>
+          <Text style={s.dailyTitle}>{lessonOfDay.title}</Text>
+          <Text style={s.dailyMeta}>
+            {lessonOfDay.duration_minutes} min · {(lessonOfDay as any).courses?.title ?? 'State Board Prep'}
+          </Text>
+          <View style={s.dailyFooter}>
+            <View style={s.startBtn}>
+              <Text style={s.startBtnText}>Start Now</Text>
+              <Ionicons name="arrow-forward" size={14} color="#000" />
+            </View>
+          </View>
+        </TouchableOpacity>
+      )}
+
+      {/* Continue Learning — real progress, or empty state for new users */}
+      {completedCount > 0 && inProgressCourse ? (
+        <>
+          <SectionHeader title="Continue Learning" action="See all" onAction={() => router.push('/(tabs)/learn')} />
+          <TouchableOpacity style={s.continueCard} activeOpacity={0.8} onPress={() => router.push('/(tabs)/learn')}>
+            <View style={s.continueInfo}>
+              <Text style={s.continueName}>{inProgressCourse.title}</Text>
+              <View style={s.continueTrack}>
+                <View style={[s.continueFill, { width: `${Math.round((continueDone / inProgressCourse.total_lessons) * 100)}%` as any }]} />
+              </View>
+              <Text style={s.continueMeta}>
+                Lesson {continueDone} of {inProgressCourse.total_lessons} · {Math.round((continueDone / inProgressCourse.total_lessons) * 100)}% complete
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color="#ccc" />
+          </TouchableOpacity>
+        </>
+      ) : (
+        <>
+          <SectionHeader title="Start Learning" />
+          <EmptyCard
+            icon="book-outline"
+            title="Begin your first lesson"
+            body="Your courses are ready. Complete your first lesson to start building toward certification."
+            cta="Browse Courses"
+            onPress={() => router.push('/(tabs)/learn')}
+          />
+        </>
+      )}
     </>
   );
 }
 
 // ─── Professional dashboard ───────────────────────────────────────────────────
 
-function ScoreCard({ score }: { score: number }) {
-  return (
-    <View style={s.scoreCard}>
-      <View style={s.scoreLeft}>
-        <Text style={s.scoreValue}>{score}</Text>
-        <Text style={s.scoreMax}>/100</Text>
-      </View>
-      <View style={s.scoreRight}>
-        <Text style={s.scoreTitle}>Beautypreneur Score</Text>
-        <Text style={s.scoreSub}>Business readiness index</Text>
-        <View style={s.scoreTrack}>
-          <View style={[s.scoreFill, { width: `${score}%` as any }]} />
-        </View>
-        <Text style={s.scoreTip}>+5 pts: Complete Marketing Strategy</Text>
-      </View>
-    </View>
-  );
-}
-
-function ProfessionalHome({ name }: { name: string }) {
+function ProfessionalHome() {
   const router = useRouter();
+  const { user } = useAuth();
+  const { data: revenue } = useRevenue();
+  const { data: plan } = useBusinessPlan();
+  const { data: messages } = useMessages();
+
+  const score = user?.beautypreneur_score ?? 0;
+  const monthRevenue = (revenue ?? []).reduce((a, r) => a + Number(r.amount), 0);
+  const goal = 3000;
+  const planDone = (plan ?? []).filter(p => p.is_complete).length;
+  const planTotal = plan?.length ?? 8;
+  const nextSection = (plan ?? []).find(p => !p.is_complete)?.section_name;
+  const unread = (messages ?? []).filter(m => !m.is_read);
+
   return (
     <>
       <View style={s.greetRow}>
         <View>
           <Text style={s.greetSmall}>Welcome back,</Text>
-          <Text style={s.greetName}>{name.split(' ')[0]}</Text>
+          <Text style={s.greetName}>{user?.full_name?.split(' ')[0] || 'there'}</Text>
         </View>
-        <StreakBadge streak={4} />
+        <StreakBadge streak={user?.streak_count ?? 0} />
       </View>
 
-      <ScoreCard score={72} />
-
-      <SectionHeader title="Revenue This Month" />
-      <View style={s.revenueCard}>
-        <View style={s.revenueTop}>
-          <Text style={s.revenueAmount}>$2,400</Text>
-          <Text style={s.revenueGoal}>Goal: $3,000</Text>
+      {/* Beautypreneur Score */}
+      <View style={s.scoreCard}>
+        <View style={s.scoreLeft}>
+          <Text style={s.scoreValue}>{score}</Text>
+          <Text style={s.scoreMax}>/100</Text>
         </View>
-        <View style={s.revenueTrack}>
-          <View style={[s.revenueFill, { width: '80%' }]} />
+        <View style={s.scoreRight}>
+          <Text style={s.scoreTitle}>Beautypreneur Score</Text>
+          <Text style={s.scoreSub}>Business readiness index</Text>
+          <View style={s.scoreTrack}>
+            <View style={[s.scoreFill, { width: `${score}%` as any }]} />
+          </View>
+          <Text style={s.scoreTip}>
+            {score === 0 ? 'Complete toolkit actions to grow your score' : `Next: complete ${nextSection ?? 'a business plan section'}`}
+          </Text>
         </View>
-        <Text style={s.revenueSub}>80% of monthly goal · 12 clients served</Text>
       </View>
 
+      {/* Revenue */}
+      <SectionHeader title="Revenue This Month" action="Track" onAction={() => router.push('/(tabs)/build')} />
+      {monthRevenue > 0 ? (
+        <View style={s.revenueCard}>
+          <View style={s.revenueTop}>
+            <Text style={s.revenueAmount}>${monthRevenue.toLocaleString()}</Text>
+            <Text style={s.revenueGoal}>Goal: ${goal.toLocaleString()}</Text>
+          </View>
+          <View style={s.revenueTrack}>
+            <View style={[s.revenueFill, { width: `${Math.min(100, (monthRevenue / goal) * 100)}%` as any }]} />
+          </View>
+          <Text style={s.revenueSub}>
+            {Math.round((monthRevenue / goal) * 100)}% of monthly goal · {revenue?.length} entries
+          </Text>
+        </View>
+      ) : (
+        <EmptyCard
+          icon="cash-outline"
+          title="Log your first sale"
+          body="Track income as you earn it. Watch your monthly revenue grow toward your goals."
+          cta="Open Revenue Tracker"
+          onPress={() => router.push('/(tabs)/build')}
+        />
+      )}
+
+      {/* Business Plan */}
       <SectionHeader title="Business Plan" action="Open" onAction={() => router.push('/(tabs)/build')} />
-      <View style={s.bplanCard}>
+      <TouchableOpacity style={s.bplanCard} activeOpacity={0.8} onPress={() => router.push('/(tabs)/build')}>
         <View style={s.bplanBar}>
-          <View style={[s.bplanFill, { width: '50%' }]} />
+          <View style={[s.bplanFill, { width: `${Math.round((planDone / planTotal) * 100)}%` as any }]} />
         </View>
-        <Text style={s.bplanStatus}>4 of 8 sections complete</Text>
-        <Text style={s.bplanNext}>Next: Marketing Strategy</Text>
-      </View>
+        <Text style={s.bplanStatus}>{planDone} of {planTotal} sections complete</Text>
+        <Text style={s.bplanNext}>{nextSection ? `Next: ${nextSection}` : 'All sections complete! 🎉'}</Text>
+      </TouchableOpacity>
 
+      {/* Quick Actions */}
       <SectionHeader title="Quick Actions" />
       <View style={s.quickGrid}>
         {([
@@ -203,37 +267,50 @@ function ProfessionalHome({ name }: { name: string }) {
           ['document-text-outline', 'Contracts'],
           ['calendar-outline', 'Book Appt'],
         ] as [IconName, string][]).map(([icon, label]) => (
-          <TouchableOpacity key={label} style={s.quickCard} activeOpacity={0.8}>
+          <TouchableOpacity key={label} style={s.quickCard} activeOpacity={0.8} onPress={() => router.push('/(tabs)/build')}>
             <Ionicons name={icon} size={22} color="#000" />
             <Text style={s.quickLabel}>{label}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      <SectionHeader title="Mentorship Inbox">
-      </SectionHeader>
-      <TouchableOpacity style={s.mentorCard} activeOpacity={0.8}>
-        <View style={s.mentorAvatar}><Text style={s.mentorAvatarText}>C</Text></View>
-        <View style={s.mentorBody}>
-          <Text style={s.mentorName}>Coach Celeste</Text>
-          <Text style={s.mentorMsg}>Great progress on your business plan! Let's...</Text>
+      {/* Mentorship Inbox */}
+      <SectionHeader title="Mentorship Inbox" action="View all" onAction={() => router.push('/(tabs)/community')} />
+      {unread.length > 0 ? (
+        <TouchableOpacity style={s.mentorCard} activeOpacity={0.8} onPress={() => router.push('/(tabs)/community')}>
+          <View style={s.mentorAvatar}><Text style={s.mentorAvatarText}>{unread[0].sender_name?.[0] ?? 'M'}</Text></View>
+          <View style={s.mentorBody}>
+            <Text style={s.mentorName}>{unread[0].sender_name}</Text>
+            <Text style={s.mentorMsg} numberOfLines={1}>{unread[0].content}</Text>
+          </View>
+          <View style={s.mentorBadge}><Text style={s.mentorBadgeText}>NEW</Text></View>
+        </TouchableOpacity>
+      ) : (
+        <View style={s.mentorCard}>
+          <View style={[s.mentorAvatar, { backgroundColor: '#E5E5E5' }]}>
+            <Ionicons name="chatbubble-outline" size={18} color="#888" />
+          </View>
+          <View style={s.mentorBody}>
+            <Text style={s.mentorName}>No messages yet</Text>
+            <Text style={s.mentorMsg}>Your mentor conversations will appear here</Text>
+          </View>
         </View>
-        <View style={s.mentorBadge}><Text style={s.mentorBadgeText}>NEW</Text></View>
-      </TouchableOpacity>
+      )}
     </>
   );
 }
 
 // ─── Admin dashboard ──────────────────────────────────────────────────────────
 
-function AdminHome({ name }: { name: string }) {
+function AdminHome() {
   const router = useRouter();
+  const { user } = useAuth();
   return (
     <>
       <View style={s.greetRow}>
         <View>
           <Text style={s.greetSmall}>Admin Portal</Text>
-          <Text style={s.greetName}>{name.split(' ')[0]}</Text>
+          <Text style={s.greetName}>{user?.full_name?.split(' ')[0] || 'Admin'}</Text>
         </View>
       </View>
 
@@ -285,14 +362,13 @@ export default function HomeScreen() {
         <View style={s.topRight}>
           <TouchableOpacity style={s.notifBtn}>
             <Ionicons name="notifications-outline" size={22} color="#000" />
-            <View style={s.notifDot} />
           </TouchableOpacity>
         </View>
       </View>
       <ScrollView style={s.scroll} contentContainerStyle={s.scrollContent} showsVerticalScrollIndicator={false}>
-        {user.role === 'student' && <StudentHome name={user.name} />}
-        {user.role === 'professional' && <ProfessionalHome name={user.name} />}
-        {user.role === 'admin' && <AdminHome name={user.name} />}
+        {user.role === 'student' && <StudentHome />}
+        {user.role === 'professional' && <ProfessionalHome />}
+        {user.role === 'admin' && <AdminHome />}
         <View style={{ height: 24 }} />
       </ScrollView>
     </SafeAreaView>
@@ -311,11 +387,6 @@ const s = StyleSheet.create({
   logo: { fontSize: 22, fontWeight: '900', color: '#000', letterSpacing: -1 },
   topRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   notifBtn: { position: 'relative' },
-  notifDot: {
-    position: 'absolute', top: 1, right: 1,
-    width: 8, height: 8, borderRadius: 4, backgroundColor: '#000',
-    borderWidth: 1.5, borderColor: '#fff',
-  },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 24, paddingTop: 20 },
 
@@ -350,6 +421,17 @@ const s = StyleSheet.create({
   certCountdown: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   certCountdownText: { fontSize: 12, color: '#888' },
 
+  setExamCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 14,
+    backgroundColor: '#000', borderRadius: 18, padding: 18, marginBottom: 16,
+  },
+  setExamIcon: {
+    width: 44, height: 44, borderRadius: 12, backgroundColor: '#333',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  setExamTitle: { fontSize: 16, fontWeight: '700', color: '#fff', marginBottom: 3 },
+  setExamSub: { fontSize: 12, color: '#888', lineHeight: 16 },
+
   dailyCard: { backgroundColor: '#000', borderRadius: 18, padding: 20, marginBottom: 20 },
   dailyBadge: {
     alignSelf: 'flex-start', backgroundColor: '#222',
@@ -383,30 +465,20 @@ const s = StyleSheet.create({
   continueFill: { height: 4, backgroundColor: '#000', borderRadius: 2 },
   continueMeta: { fontSize: 12, color: '#888' },
 
-  listItem: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F2F2F2', gap: 12,
+  emptyCard: {
+    backgroundColor: '#F7F7F7', borderRadius: 16, padding: 20, marginBottom: 20, alignItems: 'flex-start',
   },
-  listIcon: {
-    width: 38, height: 38, borderRadius: 10, backgroundColor: '#F2F2F2',
-    alignItems: 'center', justifyContent: 'center',
+  emptyIcon: {
+    width: 48, height: 48, borderRadius: 12, backgroundColor: '#fff',
+    alignItems: 'center', justifyContent: 'center', marginBottom: 14,
   },
-  listBody: { flex: 1 },
-  listTitle: { fontSize: 15, fontWeight: '600', color: '#000', marginBottom: 2 },
-  listSub: { fontSize: 13, color: '#888' },
-
-  leaderRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
-  leaderCard: {
-    flex: 1, backgroundColor: '#F7F7F7', borderRadius: 14,
-    padding: 12, alignItems: 'center', gap: 4,
+  emptyTitle: { fontSize: 16, fontWeight: '700', color: '#000', marginBottom: 6 },
+  emptyBody: { fontSize: 14, color: '#777', lineHeight: 20, marginBottom: 16 },
+  emptyBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: '#000', paddingHorizontal: 16, paddingVertical: 11, borderRadius: 10,
   },
-  leaderCardYou: { backgroundColor: '#000' },
-  leaderRank: { fontSize: 11, fontWeight: '700', color: '#888' },
-  leaderRankYou: { color: '#aaa' },
-  leaderName: { fontSize: 12, fontWeight: '700', color: '#000', textAlign: 'center' },
-  leaderNameYou: { color: '#fff' },
-  leaderStat: { fontSize: 11, color: '#888' },
-  leaderStatYou: { color: '#aaa' },
+  emptyBtnText: { fontSize: 14, fontWeight: '700', color: '#fff' },
 
   scoreCard: {
     flexDirection: 'row', alignItems: 'center',
